@@ -20,16 +20,19 @@ import random
 np.random.seed(42)
 random.seed(42)
 
-# 定义设备类型
+# 定义设备类型（与DEVICE_MAPPING中的前缀匹配）
 DEVICE_TYPES = [
-    "光猫-型号A", "光猫-型号B", "主光猫-型号C", "主光猫-型号D",
-    "路由器-型号E", "路由器-型号F", "机顶盒-型号G", "机顶盒-型号H",
-    "电视硬终端", "电视软终端", "手机-型号I", "手机-型号J",
-    "平板-型号K", "平板-型号L", "其他设备-型号M"
+    "gm-型号A", "gm-型号B", "zgm-型号C", "zgm-型号D",
+    "lyq-型号E", "lyq-型号F", "jdh-型号G", "jdh-型号H",
+    "dsryzd", "dsrrzd", "sj-型号I", "sj-型号J",
+    "pb-型号K", "pb-型号L", "qt-型号M"
 ]
 
 # 定义模型名称
 MODEL_NAMES = ["Doubao-1.5-vision-lite", "Doubao-1.5-vision-pro", "qwen-vl-max-2025-04-08", "qwen-vl-max", "其他模型1", "其他模型2"]
+
+# 定义江苏省地市代码
+AREA_CODES = ["3201", "3202", "3203", "3204", "3205", "3206", "3207", "3208", "3209", "3210", "3211", "3212", "3213"]
 
 
 def generate_apply_ids(count):
@@ -65,7 +68,8 @@ def generate_count_data(apply_ids):
         data.append({
             "apply_id": apply_id,
             "process_step_org": process_step_org,
-            "count": count
+            "num": count,
+            "area_type": random.choice(AREA_CODES)
         })
     
     return pd.DataFrame(data)
@@ -87,7 +91,7 @@ def generate_detail_data(count_df):
     for _, row in count_df.iterrows():
         apply_id = row["apply_id"]
         process_step_org = row["process_step_org"]
-        count = row["count"]
+        count = row["num"]
         
         # 为每次识别生成明细记录
         for i in range(count):
@@ -105,8 +109,9 @@ def generate_detail_data(count_df):
                 "apply_id": apply_id,
                 "process_step_org": process_step_org,
                 "model_name": model_name,
-                "cost_time": cost_time,  # 毫秒
-                "timestamp": timestamp
+                "use_time": cost_time,  # 毫秒
+                "timestamp": timestamp,
+                "area_type": random.choice(AREA_CODES)
             })
     
     return pd.DataFrame(data)

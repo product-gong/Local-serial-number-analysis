@@ -25,17 +25,27 @@ import traceback
 
 # 配置常量
 DEVICE_MAPPING = {
-    'gm': '光猫',
-    'zgm': '主光猫',
-    'jdh': '机顶盒',
-    'lyq': '路由器',
-    'cgm': '从光猫',
-    'insf': '室内摄像头',
-    'cloudpc': '云电脑终端',
-    'iptv': '电视软终端',
-    'sj': '手机',
-    'pb': '平板'
+    'gmSN': '普通光猫',
+    'jdhSN': '机顶盒',
+    'lyqSN': '路由器',
+    'cgmSN': '从光猫',
+    'zgmSN': '主光猫',
+    'insfSN': '室内安防',
+    'iptvSN': '软终端',
+    'cloudPcSN': '云电脑终端'
 }
+
+# 设备显示顺序配置（按用户要求的顺序）
+DEVICE_DISPLAY_ORDER = [
+    '普通光猫',
+    '路由器',
+    '机顶盒',
+    '从光猫',
+    '主光猫',
+    '室内安防',
+    '软终端',
+    '云电脑终端'
+]
 
 AREA_MAPPING = {
     '3200': '江苏',
@@ -74,10 +84,14 @@ def categorize_device(process_step_org):
     if not isinstance(process_step_org, str):
         return "未知设备"
     
-    process_step_org_lower = process_step_org.lower()
+    if not process_step_org.strip():
+        return "未知设备"
+    
+    # 检查SN前缀匹配
     for prefix, device_type in DEVICE_MAPPING.items():
-        if process_step_org_lower.startswith(prefix):
+        if process_step_org.startswith(prefix):
             return device_type
+    
     return "其他设备"
 
 
@@ -206,7 +220,21 @@ def _get_groups(df, group_by):
     if group_by == '全体':
         return [('全体', df)]
     elif group_by == 'device_type':
-        return [(str(name), group) for name, group in df.groupby('device_type')]
+        # 按指定设备顺序分组
+        grouped = df.groupby('device_type')
+        ordered_groups = []
+        
+        # 先添加存在的设备类型，按指定顺序
+        for device_type in DEVICE_DISPLAY_ORDER:
+            if device_type in grouped.groups:
+                ordered_groups.append((device_type, grouped.get_group(device_type)))
+        
+        # 添加未在列表中的设备类型（如"其他设备"等）
+        for name, group in grouped:
+            if str(name) not in DEVICE_DISPLAY_ORDER:
+                ordered_groups.append((str(name), group))
+                
+        return ordered_groups
     elif group_by == 'area_name':
         return [(str(name), group) for name, group in df.groupby('area_name')]
     return [('全体', df)]
@@ -257,15 +285,81 @@ def find_abnormal_records(count_df, detail_df):
 def generate_report(count_distribution_by_device, count_distribution_total, 
                     time_stats_by_device, time_stats_total, abnormal, output_path):
     """生成Excel报告"""
-    with pd.ExcelWriter(output_path, engine='openpyxl') as writer:
-        count_distribution_by_device.to_excel(writer, sheet_name='设备识别次数分布', index=False)
-        count_distribution_total.to_excel(writer, sheet_name='全体识别次数分布', index=False)
-        time_stats_by_device.to_excel(writer, sheet_name='设备识别耗时统计', index=False)
+    # 合并设备识别次数分布和耗时统计
+    merged_device_stats = count_distribution_by_device.copy()
+    
+    # 将耗时数据合并到次数分布表中
+    if not time_stats_by_device.empty:
+        # 创建耗时数据的映射字典
+        time_dict = {}
+        for _, row in time_stats_by_device.iterrows():
+            device_name = row['分组']
+            time_dict[device_name] = {
+                '平均识别耗时(秒)': row['平均识别耗时(秒)']
+            }
+            
+            # 添加各模型的耗时数据
+            for model in MODELS:
+                time_dict[device_name][f'{model}平均耗时(秒)'] = row.get(f'{model}平均耗时(秒)', 0)
         
-        time_stats_total.to_excel(writer, sheet_name='全体耗时与异常', index=False)
+        # 添加耗时数据到对应的设备行
+        for idx, row in merged_device_stats.iterrows():
+            device_name = row['分组']
+            if device_name in time_dict:
+                # 在平均识别次数字段后面添加耗时数据
+                merged_device_stats.at[idx, '平均识别耗时(秒)'] = time_dict[device_name]['平均识别耗时(秒)']
+                
+                # 添加各模型的耗时数据
+                for model in MODELS:
+                    merged_device_stats.at[idx, f'{model}平均耗时(秒)'] = time_dict[device_name][f'{model}平均耗时(秒)']
+            else:
+                # 如果没有对应的耗时数据，填充0
+                merged_device_stats.at[idx, '平均识别耗时(秒)'] = 0
+                for model in MODELS:
+                    merged_device_stats.at[idx, f'{model}平均耗时(秒)'] = 0
+    
+    # 将全体识别次数和耗时数据合并到设备识别统计表中
+    if not count_distribution_total.empty and not time_stats_total.empty:
+        # 找到"全体"这一行数据
+        count_total_row = count_distribution_total[count_distribution_total['分组'] == '全体']
+        time_total_row = time_stats_total[time_stats_total['分组'] == '全体']
+        
+        if not count_total_row.empty and not time_total_row.empty:
+            # 创建总计数据行，包含完整的识别次数分布字段
+            total_stats_row = {
+                '分组': '总计',
+                '总设备数': count_total_row.iloc[0]['总设备数'],
+                '识别1次数量': count_total_row.iloc[0]['识别1次数量'],
+                '识别1次占比(%)': count_total_row.iloc[0]['识别1次占比(%)'],
+                '识别2次数量': count_total_row.iloc[0]['识别2次数量'],
+                '识别2次占比(%)': count_total_row.iloc[0]['识别2次占比(%)'],
+                '识别3次数量': count_total_row.iloc[0]['识别3次数量'],
+                '识别3次占比(%)': count_total_row.iloc[0]['识别3次占比(%)'],
+                '识别>3次数量': count_total_row.iloc[0]['识别>3次数量'],
+                '识别>3次占比(%)': count_total_row.iloc[0]['识别>3次占比(%)'],
+                '3次内识别数量': count_total_row.iloc[0]['3次内识别数量'],
+                '3次内识别占比(%)': count_total_row.iloc[0]['3次内识别占比(%)'],
+                '平均识别次数': count_total_row.iloc[0]['平均识别次数'],
+                '平均识别耗时(秒)': time_total_row.iloc[0]['平均识别耗时(秒)']
+            }
+            
+            # 添加各模型的耗时数据
+            for model in MODELS:
+                total_stats_row[f'{model}平均耗时(秒)'] = time_total_row.iloc[0].get(f'{model}平均耗时(秒)', 0)
+            
+            # 将总计数据添加到设备识别统计表末尾
+            merged_device_stats = pd.concat([merged_device_stats, pd.DataFrame([total_stats_row])], ignore_index=True)
+    
+    with pd.ExcelWriter(output_path, engine='openpyxl') as writer:
+        # 合并后的设备识别统计（包含全体耗时数据）
+        merged_device_stats.to_excel(writer, sheet_name='设备识别统计', index=False)
+        
+        # 异常数据统计 - 只显示异常数据
         if not abnormal.empty:
-            start_row = len(time_stats_total) + 3
-            abnormal.to_excel(writer, sheet_name='全体耗时与异常', startrow=start_row, index=False)
+            abnormal.to_excel(writer, sheet_name='异常数据统计', index=False)
+        else:
+            # 如果没有异常数据，创建一个空表头
+            pd.DataFrame(columns=['apply_id', '异常类型', '识别次数', '耗时(秒)', '设备类别', '地市', 'process_step_org']).to_excel(writer, sheet_name='异常数据统计', index=False)
     
     print(f"报告已生成: {output_path}")
 
@@ -293,9 +387,14 @@ def main():
     try:
         args = parse_arguments()
         
-        # 提取日期并生成输出路径
+        # 获取输入文件的目录作为输出目录
+        input_dir = os.path.dirname(os.path.abspath(args.input))
+        
+        # 确保输出目录存在
+        os.makedirs(input_dir, exist_ok=True)
+        
         date_str = extract_date_from_filename(args.input)
-        output_file = os.path.join(os.path.dirname(args.input), f"识别统计日报_{date_str}.xlsx")
+        output_file = os.path.join(input_dir, f"识别统计日报_{date_str}.xlsx")
         
         # 数据处理流程
         count_df, detail_df = load_data(args.input)

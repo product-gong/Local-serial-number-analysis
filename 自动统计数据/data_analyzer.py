@@ -1,0 +1,333 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+
+"""
+设备识别统计分析脚本
+
+该脚本用于分析设备识别数据，生成统计报告。
+功能包括：
+1. 读取Excel数据（识别次数和识别明细）
+2. 按设备类型分类统计
+3. 计算识别次数分布、平均识别耗时等指标
+4. 输出异常数据
+5. 生成统计报告Excel文件
+
+使用方法：python data_analyzer.py -i <输入文件路径>
+"""
+
+import pandas as pd
+import os
+import sys
+import argparse
+import re
+from datetime import datetime
+import traceback
+
+# 配置常量
+DEVICE_MAPPING = {
+    'gm': '光猫',
+    'zgm': '主光猫',
+    'jdh': '机顶盒',
+    'lyq': '路由器',
+    'cgm': '从光猫',
+    'insf': '室内摄像头',
+    'cloudpc': '云电脑终端',
+    'iptv': '电视软终端',
+    'sj': '手机',
+    'pb': '平板'
+}
+
+AREA_MAPPING = {
+    '3200': '江苏',
+    '3201': '南京市',
+    '3202': '无锡市',
+    '3203': '徐州市',
+    '3204': '常州市',
+    '3205': '苏州市',
+    '3206': '南通市',
+    '3207': '连云港市',
+    '3208': '淮安市',
+    '3209': '盐城市',
+    '3210': '扬州市',
+    '3211': '镇江市',
+    '3212': '泰州市',
+    '3213': '宿迁市'
+}
+
+MODELS = [
+    'Doubao-1.5-vision-lite',
+    'Doubao-1.5-vision-pro',
+    'qwen-vl-max-2025-04-08',
+    'qwen-vl-max'
+]
+
+
+def parse_arguments():
+    """解析命令行参数"""
+    parser = argparse.ArgumentParser(description='设备识别统计分析工具')
+    parser.add_argument('-i', '--input', required=True, help='输入Excel文件路径')
+    return parser.parse_args()
+
+
+def categorize_device(process_step_org):
+    """根据process_step_org字段识别设备类别"""
+    if not isinstance(process_step_org, str):
+        return "未知设备"
+    
+    process_step_org_lower = process_step_org.lower()
+    for prefix, device_type in DEVICE_MAPPING.items():
+        if process_step_org_lower.startswith(prefix):
+            return device_type
+    return "其他设备"
+
+
+def map_area_code(area_code):
+    """将江苏省地市代码映射为中文地市名称"""
+    try:
+        return AREA_MAPPING.get(str(area_code).strip(), str(area_code))
+    except:
+        return str(area_code)
+
+
+def get_time_field(df):
+    """获取时间字段名称（兼容use_time或耗时）"""
+    for field in ['use_time', '耗时']:
+        if field in df.columns:
+            return field
+    return None
+
+
+def load_data(file_path):
+    """加载Excel数据"""
+    if not os.path.exists(file_path):
+        raise FileNotFoundError(f"输入文件不存在: {file_path}")
+    
+    xl_file = pd.ExcelFile(file_path)
+    sheet_names = xl_file.sheet_names
+    
+    # 读取识别次数
+    count_sheet = "识别次数" if "识别次数" in sheet_names else sheet_names[0]
+    count_df = pd.read_excel(file_path, sheet_name=count_sheet)
+    
+    # 读取识别明细
+    detail_sheet = "识别明细" if "识别明细" in sheet_names else (
+        "识别耗时" if "识别耗时" in sheet_names else (
+            sheet_names[1] if len(sheet_names) > 1 else sheet_names[0]
+        )
+    )
+    detail_df = pd.read_excel(file_path, sheet_name=detail_sheet)
+    
+    print(f"成功加载数据: 识别次数({len(count_df)}行), 识别明细({len(detail_df)}行)")
+    return count_df, detail_df
+
+
+def preprocess_data(count_df, detail_df):
+    """预处理数据，添加设备类别和地市名称"""
+    # 添加设备类别列
+    for df in [count_df, detail_df]:
+        df['device_type'] = df['process_step_org'].apply(categorize_device)
+    
+    # 映射地市代码
+    count_df['area_name'] = count_df['area_type'].apply(map_area_code)
+    detail_df['area_name'] = detail_df.get('area_type', pd.Series(['未知'] * len(detail_df))).apply(map_area_code)
+    
+    # 转换时间单位
+    time_field = get_time_field(detail_df)
+    if time_field:
+        detail_df['cost_time_seconds'] = detail_df[time_field] / 1000
+    
+    return count_df, detail_df
+
+
+def calculate_recognition_count_distribution(df, group_by='全体'):
+    """计算识别次数分布"""
+    groups = _get_groups(df, group_by)
+    result = []
+    
+    for name, group_df in groups:
+        counts = {
+            1: len(group_df[group_df['num'] == 1]),
+            2: len(group_df[group_df['num'] == 2]),
+            3: len(group_df[group_df['num'] == 3]),
+            '>3': len(group_df[group_df['num'] > 3]),
+            '<=3': len(group_df[group_df['num'] <= 3])
+        }
+        total = len(group_df)
+        
+        result.append({
+            '分组': name,
+            '总设备数': total,
+            '识别1次数量': counts[1],
+            '识别1次占比(%)': _format_percentage(counts[1], total),
+            '识别2次数量': counts[2],
+            '识别2次占比(%)': _format_percentage(counts[2], total),
+            '识别3次数量': counts[3],
+            '识别3次占比(%)': _format_percentage(counts[3], total),
+            '识别>3次数量': counts['>3'],
+            '识别>3次占比(%)': _format_percentage(counts['>3'], total),
+            '3次内识别数量': counts['<=3'],
+            '3次内识别占比(%)': _format_percentage(counts['<=3'], total),
+            '平均识别次数': group_df['num'].mean() if not group_df.empty else 0
+        })
+    
+    return pd.DataFrame(result)
+
+
+def calculate_average_time(detail_df, group_by='全体'):
+    """计算平均识别耗时"""
+    groups = _get_groups(detail_df, group_by)
+    result = []
+    
+    time_field = get_time_field(detail_df)
+    if not time_field:
+        return pd.DataFrame()
+    
+    for name, group_df in groups:
+        avg_time = group_df[time_field].mean() / 1000
+        
+        row = {
+            '分组': name,
+            '平均识别耗时(秒)': avg_time
+        }
+        
+        # 计算各模型的平均耗时
+        for model in MODELS:
+            model_df = group_df[group_df['model_name'] == model] if 'model_name' in group_df.columns else pd.DataFrame()
+            model_avg_time = model_df[time_field].mean() / 1000 if not model_df.empty else 0
+            row[f'{model}平均耗时(秒)'] = model_avg_time
+        
+        result.append(row)
+    
+    return pd.DataFrame(result)
+
+
+def _get_groups(df, group_by):
+    """获取分组数据"""
+    if group_by == '全体':
+        return [('全体', df)]
+    elif group_by == 'device_type':
+        return [(str(name), group) for name, group in df.groupby('device_type')]
+    elif group_by == 'area_name':
+        return [(str(name), group) for name, group in df.groupby('area_name')]
+    return [('全体', df)]
+
+
+def _format_percentage(numerator, denominator):
+    """格式化百分比"""
+    if denominator == 0:
+        return "0.00%"
+    return f"{round((numerator / denominator) * 100, 2)}%"
+
+
+def find_abnormal_records(count_df, detail_df):
+    """查找异常记录：耗时>8秒或识别次数>10的apply_id"""
+    abnormal_records = []
+    
+    # 识别次数异常
+    high_count = count_df[count_df['num'] > 10]
+    for _, row in high_count.iterrows():
+        abnormal_records.append({
+            'apply_id': row['apply_id'],
+            '异常类型': '识别次数过多',
+            '识别次数': row['num'],
+            '耗时(秒)': None,
+            '设备类别': row['device_type'],
+            '地市': row['area_name'],
+            'process_step_org': row['process_step_org']
+        })
+    
+    # 识别耗时异常
+    time_field = get_time_field(detail_df)
+    if time_field:
+        high_time = detail_df[detail_df[time_field] > 8000]
+        for _, row in high_time.iterrows():
+            abnormal_records.append({
+                'apply_id': row['apply_id'],
+                '异常类型': '识别耗时过长',
+                '识别次数': None,
+                '耗时(秒)': row[time_field] / 1000,
+                '设备类别': row['device_type'],
+                '地市': row.get('area_name', '未知'),
+                'process_step_org': row['process_step_org']
+            })
+    
+    return pd.DataFrame(abnormal_records)
+
+
+def generate_report(count_distribution_by_device, count_distribution_total, 
+                    time_stats_by_device, time_stats_total, abnormal, output_path):
+    """生成Excel报告"""
+    with pd.ExcelWriter(output_path, engine='openpyxl') as writer:
+        count_distribution_by_device.to_excel(writer, sheet_name='设备识别次数分布', index=False)
+        count_distribution_total.to_excel(writer, sheet_name='全体识别次数分布', index=False)
+        time_stats_by_device.to_excel(writer, sheet_name='设备识别耗时统计', index=False)
+        
+        time_stats_total.to_excel(writer, sheet_name='全体耗时与异常', index=False)
+        if not abnormal.empty:
+            start_row = len(time_stats_total) + 3
+            abnormal.to_excel(writer, sheet_name='全体耗时与异常', startrow=start_row, index=False)
+    
+    print(f"报告已生成: {output_path}")
+
+
+def extract_date_from_filename(filename):
+    """从文件名提取日期"""
+    filename = os.path.basename(filename)
+    
+    # 匹配20250814格式
+    match = re.search(r'(\d{8})串号\.xlsx$', filename)
+    if match:
+        return match.group(1)
+    
+    # 匹配8.14格式
+    match = re.search(r'(\d{1,2}\.\d{1,2})串号', filename)
+    if match:
+        month, day = match.group(1).split('.')
+        return f"2025{int(month):02d}{int(day):02d}"
+    
+    return datetime.now().strftime("%Y%m%d")
+
+
+def main():
+    """主函数"""
+    try:
+        args = parse_arguments()
+        
+        # 提取日期并生成输出路径
+        date_str = extract_date_from_filename(args.input)
+        output_file = os.path.join(os.path.dirname(args.input), f"识别统计日报_{date_str}.xlsx")
+        
+        # 数据处理流程
+        count_df, detail_df = load_data(args.input)
+        count_df, detail_df = preprocess_data(count_df, detail_df)
+        
+        # 计算统计数据
+        stats = {
+            'count_by_device': calculate_recognition_count_distribution(count_df, 'device_type'),
+            'count_total': calculate_recognition_count_distribution(count_df, '全体'),
+            'time_by_device': calculate_average_time(detail_df, 'device_type'),
+            'time_total': calculate_average_time(detail_df, '全体'),
+            'abnormal': find_abnormal_records(count_df, detail_df)
+        }
+        
+        # 生成报告
+        generate_report(
+            count_distribution_by_device=stats['count_by_device'],
+            count_distribution_total=stats['count_total'],
+            time_stats_by_device=stats['time_by_device'],
+            time_stats_total=stats['time_total'],
+            abnormal=stats['abnormal'],
+            output_path=output_file
+        )
+        
+        print("分析完成!")
+        return 0
+        
+    except Exception as e:
+        print(f"错误: {str(e)}")
+        traceback.print_exc()
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

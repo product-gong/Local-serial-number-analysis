@@ -29,7 +29,7 @@ DEVICE_TYPES = [
 ]
 
 # 定义模型名称
-MODEL_NAMES = ["Doubao-1.5-vision-lite", "Doubao-1.5-vision-pro", "qwen-vl-max-2025-04-08", "qwen-vl-max", "其他模型1", "其他模型2"]
+MODEL_NAMES = ["Doubao-1.5-vision-lite", "Doubao-1.5-vision-pro", "qwen-vl-max-2025-04-08", "doubao-seed-1-6-flash-250828", "其他模型1", "其他模型2"]
 
 # 定义江苏省地市代码
 AREA_CODES = ["3201", "3202", "3203", "3204", "3205", "3206", "3207", "3208", "3209", "3210", "3211", "3212", "3213"]

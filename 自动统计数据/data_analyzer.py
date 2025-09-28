@@ -65,10 +65,10 @@ AREA_MAPPING = {
 }
 
 MODELS = [
-    'Doubao-1.5-vision-lite',
-    'Doubao-1.5-vision-pro',
+    'doubao-seed-1-6-flash-250828',
     'qwen-vl-max-2025-04-08',
-    'qwen-vl-max'
+    'doubao-1.5-vision-pro-250328',
+    'doubao-1.5-vision-lite-250315'
 ]
 
 
@@ -181,7 +181,7 @@ def calculate_recognition_count_distribution(df, group_by='全体'):
             '识别>3次占比(%)': _format_percentage(counts['>3'], total),
             '3次内识别数量': counts['<=3'],
             '3次内识别占比(%)': _format_percentage(counts['<=3'], total),
-            '平均识别次数': group_df['num'].mean() if not group_df.empty else 0
+            '平均识别次数': round(group_df['num'].mean(), 2) if not group_df.empty else 0
         })
     
     return pd.DataFrame(result)
@@ -197,7 +197,7 @@ def calculate_average_time(detail_df, group_by='全体'):
         return pd.DataFrame()
     
     for name, group_df in groups:
-        avg_time = group_df[time_field].mean() / 1000
+        avg_time = round(group_df[time_field].mean() / 1000, 2) if not group_df.empty else 0
         
         row = {
             '分组': name,
@@ -207,7 +207,7 @@ def calculate_average_time(detail_df, group_by='全体'):
         # 计算各模型的平均耗时
         for model in MODELS:
             model_df = group_df[group_df['model_name'] == model] if 'model_name' in group_df.columns else pd.DataFrame()
-            model_avg_time = model_df[time_field].mean() / 1000 if not model_df.empty else 0
+            model_avg_time = round(model_df[time_field].mean() / 1000, 2) if not model_df.empty else 0
             row[f'{model}平均耗时(秒)'] = model_avg_time
         
         result.append(row)

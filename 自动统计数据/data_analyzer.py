@@ -35,6 +35,18 @@ DEVICE_MAPPING = {
     'cloudPcSN': '云电脑终端'
 }
 
+# 识别方式表可能使用的关键字映射
+DEVICE_KEYWORDS = {
+    'gm': '普通光猫',
+    'zgm': '主光猫',
+    'jdh': '机顶盒',
+    'lyq': '路由器',
+    'cgm': '从光猫',
+    'insf': '室内安防',
+    'iptv': '软终端',
+    'cloudpc': '云电脑终端'
+}
+
 # 设备显示顺序配置（按用户要求的顺序）
 DEVICE_DISPLAY_ORDER = [
     '普通光猫',
@@ -87,9 +99,17 @@ def categorize_device(process_step_org):
     if not process_step_org.strip():
         return "未知设备"
     
+    normalized = process_step_org.strip()
+    lower_value = normalized.lower()
+
     # 检查SN前缀匹配
     for prefix, device_type in DEVICE_MAPPING.items():
-        if process_step_org.startswith(prefix):
+        if normalized.startswith(prefix):
+            return device_type
+
+    # 识别方式表可能只包含关键字，尝试基于关键字识别
+    for keyword, device_type in DEVICE_KEYWORDS.items():
+        if keyword in lower_value:
             return device_type
     
     return "其他设备"
@@ -118,24 +138,47 @@ def load_data(file_path):
     
     xl_file = pd.ExcelFile(file_path)
     sheet_names = xl_file.sheet_names
-    
+
+    def read_sheet(preferred_name, fallback_index):
+        if preferred_name in sheet_names:
+            return pd.read_excel(file_path, sheet_name=preferred_name), preferred_name
+        if fallback_index < len(sheet_names):
+            name = sheet_names[fallback_index]
+            return pd.read_excel(file_path, sheet_name=name), name
+        raise ValueError(f"未找到 {preferred_name} Sheet，并且无法根据索引 {fallback_index} 获取 Sheet")
+
     # 读取识别次数
-    count_sheet = "识别次数" if "识别次数" in sheet_names else sheet_names[0]
-    count_df = pd.read_excel(file_path, sheet_name=count_sheet)
-    
+    count_df, count_sheet_name = read_sheet("识别次数", 0)
+
     # 读取识别明细
-    detail_sheet = "识别明细" if "识别明细" in sheet_names else (
-        "识别耗时" if "识别耗时" in sheet_names else (
-            sheet_names[1] if len(sheet_names) > 1 else sheet_names[0]
-        )
+    detail_df, detail_sheet_name = read_sheet(
+        "识别明细",
+        1 if len(sheet_names) > 1 else 0
     )
-    detail_df = pd.read_excel(file_path, sheet_name=detail_sheet)
-    
-    print(f"成功加载数据: 识别次数({len(count_df)}行), 识别明细({len(detail_df)}行)")
-    return count_df, detail_df
+
+    # 读取识别方式（新增）
+    recognition_df = pd.DataFrame()
+    recognition_sheet_name = None
+    if "识别方式" in sheet_names:
+        recognition_sheet_name = "识别方式"
+    elif len(sheet_names) > 2:
+        # 避免与前两个 Sheet 重复
+        for name in sheet_names:
+            if name not in {count_sheet_name, detail_sheet_name}:
+                recognition_sheet_name = name
+                break
+
+    if recognition_sheet_name:
+        recognition_df = pd.read_excel(file_path, sheet_name=recognition_sheet_name)
+
+    print(
+        f"成功加载数据: {count_sheet_name}({len(count_df)}行), {detail_sheet_name}({len(detail_df)}行)"
+        + (f", {recognition_sheet_name}({len(recognition_df)}行)" if not recognition_df.empty else "")
+    )
+    return count_df, detail_df, recognition_df
 
 
-def preprocess_data(count_df, detail_df):
+def preprocess_data(count_df, detail_df, recognition_df):
     """预处理数据，添加设备类别和地市名称"""
     # 添加设备类别列
     for df in [count_df, detail_df]:
@@ -149,8 +192,37 @@ def preprocess_data(count_df, detail_df):
     time_field = get_time_field(detail_df)
     if time_field:
         detail_df['cost_time_seconds'] = detail_df[time_field] / 1000
-    
-    return count_df, detail_df
+
+    processed_recognition_df = pd.DataFrame()
+    if recognition_df is not None and not recognition_df.empty:
+        processed_recognition_df = recognition_df.copy()
+        required_columns = {'process', 'recognize_type'}
+        missing_columns = required_columns - set(processed_recognition_df.columns)
+        if missing_columns:
+            raise ValueError(f"识别方式表缺少必要字段: {', '.join(sorted(missing_columns))}")
+
+        processed_recognition_df['recognize_type'] = pd.to_numeric(
+            processed_recognition_df['recognize_type'], errors='coerce'
+        )
+        processed_recognition_df = processed_recognition_df[
+            processed_recognition_df['recognize_type'].isin([1, 2])
+        ].copy()
+
+        processed_recognition_df['device_type'] = processed_recognition_df['process'].apply(categorize_device)
+        if 'area_type' in processed_recognition_df.columns:
+            processed_recognition_df['area_name'] = processed_recognition_df['area_type'].apply(map_area_code)
+        else:
+            processed_recognition_df['area_name'] = '未知'
+
+        if processed_recognition_df.empty:
+            print("识别方式表中未找到 recognize_type 为 1 或 2 的记录")
+    else:
+        processed_recognition_df = pd.DataFrame(columns=[
+            'apply_id', 'process', 'content', 'result', 'recognize_type',
+            'pub_pic_url', 'area_type', 'create_time', 'llmNum', 'device_type', 'area_name'
+        ])
+
+    return count_df, detail_df, processed_recognition_df
 
 
 def calculate_recognition_count_distribution(df, group_by='全体'):
@@ -212,6 +284,30 @@ def calculate_average_time(detail_df, group_by='全体'):
         
         result.append(row)
     
+    return pd.DataFrame(result)
+
+
+def calculate_recognition_modes(recognition_df, group_by='全体'):
+    """计算识别方式统计数据"""
+    if recognition_df is None or recognition_df.empty:
+        return pd.DataFrame()
+
+    groups = _get_groups(recognition_df, group_by)
+    result = []
+
+    for name, group_df in groups:
+        total_recognitions = len(group_df)
+        auto_count = len(group_df[group_df['recognize_type'] == 1])
+
+        row = {
+            '分组': name,
+            '总提交次数': total_recognitions,
+            '自动识别次数': auto_count,
+            '自动识别占比': _format_percentage(auto_count, total_recognitions)
+        }
+
+        result.append(row)
+
     return pd.DataFrame(result)
 
 
@@ -282,8 +378,44 @@ def find_abnormal_records(count_df, detail_df):
     return pd.DataFrame(abnormal_records)
 
 
+def _append_recognition_statistics(device_stats_df, recognition_stats_by_device, recognition_stats_total):
+    """将识别方式统计结果追加到设备识别统计表"""
+    df = device_stats_df.copy()
+
+    # 初始化列，确保无论是否有数据都存在
+    df['总提交次数'] = 0
+    df['自动识别次数'] = 0
+    df['自动识别占比'] = "0.00%"
+
+    if recognition_stats_by_device is not None and not recognition_stats_by_device.empty:
+        stats_map = recognition_stats_by_device.set_index('分组')
+        for idx, row in df.iterrows():
+            group_name = row['分组']
+            if group_name in stats_map.index:
+                stats_row = stats_map.loc[group_name]
+                df.at[idx, '总提交次数'] = stats_row['总提交次数']
+                df.at[idx, '自动识别次数'] = stats_row['自动识别次数']
+                df.at[idx, '自动识别占比'] = stats_row['自动识别占比']
+
+    total_stats = None
+
+    if recognition_stats_total is not None and not recognition_stats_total.empty:
+        total_match = recognition_stats_total[recognition_stats_total['分组'] == '全体']
+        if not total_match.empty:
+            total_row = total_match.iloc[0]
+            total_stats = {
+                '总提交次数': total_row['总提交次数'],
+                '自动识别次数': total_row['自动识别次数'],
+                '自动识别占比': total_row['自动识别占比']
+            }
+
+    return df, total_stats
+
+
 def generate_report(count_distribution_by_device, count_distribution_total, 
-                    time_stats_by_device, time_stats_total, abnormal, output_path):
+                    time_stats_by_device, time_stats_total, abnormal,
+                    recognition_stats_by_device, recognition_stats_total,
+                    output_path):
     """生成Excel报告"""
     # 合并设备识别次数分布和耗时统计
     merged_device_stats = count_distribution_by_device.copy()
@@ -318,14 +450,19 @@ def generate_report(count_distribution_by_device, count_distribution_total,
                 for model in MODELS:
                     merged_device_stats.at[idx, f'{model}平均耗时(秒)'] = 0
     
+    # 添加自动识别统计数据
+    merged_device_stats, recognition_totals = _append_recognition_statistics(
+        merged_device_stats,
+        recognition_stats_by_device,
+        recognition_stats_total
+    )
+
     # 将全体识别次数和耗时数据合并到设备识别统计表中
     if not count_distribution_total.empty and not time_stats_total.empty:
-        # 找到"全体"这一行数据
         count_total_row = count_distribution_total[count_distribution_total['分组'] == '全体']
         time_total_row = time_stats_total[time_stats_total['分组'] == '全体']
-        
+
         if not count_total_row.empty and not time_total_row.empty:
-            # 创建总计数据行，包含完整的识别次数分布字段
             total_stats_row = {
                 '分组': '总计',
                 '总设备数': count_total_row.iloc[0]['总设备数'],
@@ -340,14 +477,15 @@ def generate_report(count_distribution_by_device, count_distribution_total,
                 '3次内识别数量': count_total_row.iloc[0]['3次内识别数量'],
                 '3次内识别占比(%)': count_total_row.iloc[0]['3次内识别占比(%)'],
                 '平均识别次数': count_total_row.iloc[0]['平均识别次数'],
-                '平均识别耗时(秒)': time_total_row.iloc[0]['平均识别耗时(秒)']
+                '平均识别耗时(秒)': time_total_row.iloc[0]['平均识别耗时(秒)'],
+                '总提交次数': recognition_totals['总提交次数'] if recognition_totals else 0,
+                '自动识别次数': recognition_totals['自动识别次数'] if recognition_totals else 0,
+                '自动识别占比': recognition_totals['自动识别占比'] if recognition_totals else "0.00%"
             }
-            
-            # 添加各模型的耗时数据
+
             for model in MODELS:
                 total_stats_row[f'{model}平均耗时(秒)'] = time_total_row.iloc[0].get(f'{model}平均耗时(秒)', 0)
-            
-            # 将总计数据添加到设备识别统计表末尾
+
             merged_device_stats = pd.concat([merged_device_stats, pd.DataFrame([total_stats_row])], ignore_index=True)
     
     with pd.ExcelWriter(output_path, engine='openpyxl') as writer:
@@ -397,8 +535,8 @@ def main():
         output_file = os.path.join(input_dir, f"识别统计日报_{date_str}.xlsx")
         
         # 数据处理流程
-        count_df, detail_df = load_data(args.input)
-        count_df, detail_df = preprocess_data(count_df, detail_df)
+        count_df, detail_df, recognition_df = load_data(args.input)
+        count_df, detail_df, recognition_df = preprocess_data(count_df, detail_df, recognition_df)
         
         # 计算统计数据
         stats = {
@@ -406,7 +544,9 @@ def main():
             'count_total': calculate_recognition_count_distribution(count_df, '全体'),
             'time_by_device': calculate_average_time(detail_df, 'device_type'),
             'time_total': calculate_average_time(detail_df, '全体'),
-            'abnormal': find_abnormal_records(count_df, detail_df)
+            'abnormal': find_abnormal_records(count_df, detail_df),
+            'recognition_by_device': calculate_recognition_modes(recognition_df, 'device_type'),
+            'recognition_total': calculate_recognition_modes(recognition_df, '全体')
         }
         
         # 生成报告
@@ -416,6 +556,8 @@ def main():
             time_stats_by_device=stats['time_by_device'],
             time_stats_total=stats['time_total'],
             abnormal=stats['abnormal'],
+            recognition_stats_by_device=stats['recognition_by_device'],
+            recognition_stats_total=stats['recognition_total'],
             output_path=output_file
         )
         

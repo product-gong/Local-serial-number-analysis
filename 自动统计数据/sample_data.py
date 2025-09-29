@@ -5,7 +5,7 @@
 生成示例数据脚本
 
 该脚本用于生成示例数据，用于测试data_analyzer.py脚本。
-生成的Excel文件包含两个Sheet：识别次数和识别明细。
+生成的Excel文件包含三个Sheet：识别次数、识别明细、识别方式。
 
 使用方法：python sample_data.py
 """
@@ -30,6 +30,9 @@ DEVICE_TYPES = [
 
 # 定义模型名称
 MODEL_NAMES = ["Doubao-1.5-vision-lite", "Doubao-1.5-vision-pro", "qwen-vl-max-2025-04-08", "doubao-seed-1-6-flash-250828", "其他模型1", "其他模型2"]
+
+# 识别方式识别类型分布（自动/手动）
+RECOGNIZE_TYPES = [1, 2]
 
 # 定义江苏省地市代码
 AREA_CODES = ["3201", "3202", "3203", "3204", "3205", "3206", "3207", "3208", "3209", "3210", "3211", "3212", "3213"]
@@ -117,6 +120,32 @@ def generate_detail_data(count_df):
     return pd.DataFrame(data)
 
 
+def generate_recognition_mode_data(detail_df):
+    """根据识别明细生成识别方式数据"""
+    data = []
+
+    for _, row in detail_df.iterrows():
+        recognize_type = random.choice(RECOGNIZE_TYPES)
+        data.append({
+            "apply_id": row["apply_id"],
+            "process": row["process_step_org"],
+            "content": f"SN-{random.randint(100000, 999999)}",
+            "result": random.choice(["yes", "no"]),
+            "recognize_type": recognize_type,
+            "pub_pic_url": f"https://example.com/pic/{row['apply_id']}/{random.randint(1, 5)}.jpg",
+            "area_type": row.get("area_type", random.choice(AREA_CODES)),
+            "create_time": row.get("timestamp", datetime.now()).strftime("%Y-%m-%d %H:%M:%S"),
+            "llmNum": random.randint(0, 3)
+        })
+
+    recognition_df = pd.DataFrame(data)
+
+    # 保留 recognize_type 为 1/2 的记录
+    recognition_df = recognition_df[recognition_df['recognize_type'].isin([1, 2])]
+
+    return recognition_df
+
+
 def main():
     """
     主函数
@@ -137,11 +166,15 @@ def main():
     
     # 生成识别明细数据
     detail_df = generate_detail_data(count_df)
+
+    # 生成识别方式数据
+    recognition_df = generate_recognition_mode_data(detail_df)
     
     # 写入Excel文件
     with pd.ExcelWriter(output_file, engine='openpyxl') as writer:
         count_df.to_excel(writer, sheet_name="识别次数", index=False)
         detail_df.to_excel(writer, sheet_name="识别明细", index=False)
+        recognition_df.to_excel(writer, sheet_name="识别方式", index=False)
     
     print(f"示例数据已生成: {output_file}")
     print(f"识别次数: {len(count_df)}行")

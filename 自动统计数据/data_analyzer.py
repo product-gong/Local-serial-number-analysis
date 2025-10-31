@@ -32,7 +32,8 @@ DEVICE_MAPPING = {
     'zgmSN': '主光猫',
     'insfSN': '室内安防',
     'iptvSN': '软终端',
-    'cloudPcSN': '云电脑终端'
+    'cloudPcSN': '云电脑终端',
+    'poeSwitch': 'POE交换机'
 }
 
 # 识别方式表可能使用的关键字映射
@@ -44,7 +45,8 @@ DEVICE_KEYWORDS = {
     'cgm': '从光猫',
     'insf': '室内安防',
     'iptv': '软终端',
-    'cloudpc': '云电脑终端'
+    'cloudpc': '云电脑终端',
+    'poeswitch': 'POE交换机'
 }
 
 # 设备显示顺序配置（按用户要求的顺序）
@@ -56,7 +58,8 @@ DEVICE_DISPLAY_ORDER = [
     '主光猫',
     '室内安防',
     '软终端',
-    '云电脑终端'
+    '云电脑终端',
+    'POE交换机'
 ]
 
 AREA_MAPPING = {
@@ -79,6 +82,7 @@ AREA_MAPPING = {
 MODELS = [
     'doubao-seed-1-6-flash-250828',
     'qwen-vl-max-2025-04-08',
+    'qwen-vl-max',
     'doubao-1.5-vision-pro-250328',
     'doubao-1.5-vision-lite-250315'
 ]
@@ -344,11 +348,11 @@ def _format_percentage(numerator, denominator):
 
 
 def find_abnormal_records(count_df, detail_df):
-    """查找异常记录：耗时>8秒或识别次数>10的apply_id"""
+    """查找异常记录：耗时>8秒或识别次数≥5的apply_id"""
     abnormal_records = []
     
     # 识别次数异常
-    high_count = count_df[count_df['num'] > 10]
+    high_count = count_df[count_df['num'] >= 5]
     for _, row in high_count.iterrows():
         abnormal_records.append({
             'apply_id': row['apply_id'],
